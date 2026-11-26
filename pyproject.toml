@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memora"
+version = "0.1.0"
+description = "Long-term memory engine for AI agents: episodic, semantic and relational memory with temporal updates, consolidation and a retrieval benchmark."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2.5", "numpy>=1.26", "httpx>=0.27"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+memora = "memora.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["memora*"]
+
+[tool.setuptools.package-data]
+memora = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

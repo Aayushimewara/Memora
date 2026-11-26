@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memora</title>
+<style>
+:root{
+  --paper:#f4f2ee; --panel:#fffdf9; --ink:#1d2433; --muted:#667085; --rule:#ddd8cf;
+  --live:#0f766e; --old:#a8a29a; --gone:#b4432f; --accent:#3b4a8f; --soft:#e7efec;
+  --serif:Charter,"Iowan Old Style",Georgia,serif; --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{--paper:#14161c; --panel:#1c1f27; --ink:#e9e6df; --muted:#9aa0ac; --rule:#2e3240;
+        --live:#4fd1b8; --old:#6b7080; --gone:#f08a76; --accent:#9db0ff; --soft:#193a38}
+}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 var(--sans)}
+header{display:flex;gap:1rem;align-items:baseline;flex-wrap:wrap;padding:1.1rem 1.5rem;border-bottom:1px solid var(--rule)}
+h1{font:600 1.6rem var(--serif);margin:0}header p{margin:0;color:var(--muted)}
+header .r{margin-left:auto;display:flex;gap:.8rem;align-items:center}
+main{display:grid;grid-template-columns:minmax(280px,340px) 1fr;gap:1.4rem;padding:1.4rem;max-width:1400px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:1rem 1.1rem;margin-bottom:1.2rem}
+h2{font:600 1.08rem var(--serif);margin:0 0 .6rem}
+label{display:block;font-size:.82rem;color:var(--muted);margin:.55rem 0 .2rem}
+input,select,textarea,button{font:inherit;color:inherit}
+input,select,textarea{width:100%;padding:.4rem .5rem;border:1px solid var(--rule);border-radius:4px;background:var(--paper)}
+textarea{min-height:4.2rem;resize:vertical}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}
+button{cursor:pointer;border:1px solid var(--ink);background:var(--ink);color:var(--paper);border-radius:4px;padding:.4rem .85rem}
+button.ghost{background:transparent;color:var(--ink);border-color:var(--rule)}button.danger{background:transparent;color:var(--gone);border-color:var(--gone)}
+button:disabled{opacity:.5;cursor:not-allowed}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.log{font-size:.86rem;margin-top:.6rem}.log div{padding:.15rem 0}
+.k{display:inline-block;font-size:.72rem;padding:0 .4rem;border:1px solid var(--rule);border-radius:3px;color:var(--muted);margin-right:.35rem}
+.k.created{color:var(--live);border-color:var(--live)}.k.superseded,.k.retracted{color:var(--gone);border-color:var(--gone)}
+.k.fact{color:var(--live);border-color:var(--live)}.k.summary{color:var(--accent);border-color:var(--accent)}
+.err{color:var(--gone);margin:.5rem 0}.muted{color:var(--muted);font-size:.85rem}
+svg text{fill:var(--ink);font:12px var(--sans)}svg .m{fill:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:.86rem}th,td{text-align:left;padding:.3rem .45rem;border-top:1px solid var(--rule);vertical-align:top}th{color:var(--muted);font-weight:600}
+.scroll{overflow-x:auto}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.8rem}
+.col{border:1px solid var(--rule);border-radius:5px;padding:.5rem .6rem}.col h3{font:600 .92rem var(--sans);margin:0 0 .3rem}
+.item{font-size:.83rem;padding:.2rem 0;border-top:1px solid var(--rule)}.item:first-of-type{border-top:0}
+pre{white-space:pre-wrap;background:var(--paper);border:1px solid var(--rule);border-radius:4px;padding:.6rem;font-size:.82rem;margin:.6rem 0 0}
+.legend span{display:inline-flex;align-items:center;gap:.3rem;margin-right:1rem;font-size:.82rem;color:var(--muted)}
+.legend i{width:22px;height:8px;border-radius:2px;display:inline-block}
+</style>
+</head>
+<body>
+<header>
+  <h1>Memora</h1><p>Long-term memory that knows what changed.</p>
+  <div class="r">
+    <label style="margin:0">Memory space <input id="ns" value="aayushi" maxlength="64" style="width:9rem" aria-label="Memory space name"></label>
+    <label id="keybox" style="margin:0" hidden>API key <input id="apikey" type="password" autocomplete="off" style="width:10rem"></label>
+  </div>
+</header>
+<main>
+  <div>
+    <section aria-labelledby="addh">
+      <h2 id="addh">Add a message</h2>
+      <label for="text">What the user said</label>
+      <textarea id="text" maxlength="8000" placeholder="e.g. I live in Udaipur."></textarea>
+      <label for="when">When (optional, defaults to now)</label><input id="when" type="date">
+      <div class="row"><button id="add">Remember</button><button class="ghost" id="demo">Load demo story</button></div>
+      <div id="log" class="log" aria-live="polite"></div>
+      <div id="adderr" class="err" role="alert"></div>
+    </section>
+    <section aria-labelledby="consh">
+      <h2 id="consh">Consolidate</h2>
+      <p class="muted" style="margin:0">Merge duplicates and compact old messages into short summaries. Facts are kept.</p>
+      <label for="days">Compact messages older than (days)</label><input id="days" type="number" min="1" value="30">
+      <label style="display:flex;gap:.4rem;align-items:center"><input type="checkbox" id="delraw" style="width:auto"> Also delete the original text (irreversible)</label>
+      <div class="row"><button class="ghost" id="cons">Consolidate</button><button class="danger" id="wipe">Forget this memory space</button></div>
+      <div id="conslog" class="log"></div>
+    </section>
+  </div>
+  <div>
+    <section aria-labelledby="th">
+      <h2 id="th">What Memora knows, over time</h2>
+      <div class="legend"><span><i style="background:var(--live)"></i>true now</span><span><i style="background:var(--old)"></i>replaced by a newer value</span><span><i style="background:var(--gone)"></i>retracted</span></div>
+      <div id="timeline" class="scroll"></div>
+      <div id="facts" class="scroll" style="margin-top:.8rem"></div>
+    </section>
+    <section aria-labelledby="gh"><h2 id="gh">Relationships</h2><div id="graph"></div></section>
+    <section aria-labelledby="rh">
+      <h2 id="rh">Recall</h2>
+      <div style="display:grid;grid-template-columns:1fr auto auto auto;gap:.5rem;align-items:end">
+        <div><label for="q">Question</label><input id="q" value="Where do I live now?"></div>
+        <div><label for="strat">Strategy</label><select id="strat"></select></div>
+        <div><label for="budget">Token budget</label><input id="budget" type="number" min="10" max="20000" value="200" style="width:6rem"></div>
+        <div><label for="asof">As of (optional)</label><input id="asof" type="date"></div>
+      </div>
+      <div class="row"><button id="rec">Recall</button><button class="ghost" id="cmp">Compare all strategies</button></div>
+      <div id="recerr" class="err" role="alert"></div>
+      <div id="result"></div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const DAY=86400, BASE=1735689600;
+const SINGLE=new Set(["name","lives_in","works_at","job_title","studies_at","spouse"]);
+const VERB={name:"name",lives_in:"lives in",works_at:"works at",job_title:"job",studies_at:"studies at",likes:"likes",dislikes:"dislikes",allergic_to:"allergic to",has_pet:"pet",sibling:"sibling",spouse:"spouse",knows:"knows"};
+const DEMO=[[0,"Hi! My name is Aayushi."],[1,"I live in Jaipur."],[4,"Can you recommend a podcast?"],[10,"My sister Diya lives in Mumbai."],[20,"I just moved to Udaipur and love it."],[25,"I work at Infosys."],[40,"Diya just moved to Pune."],[60,"I have a dog named Biscuit."],[70,"I no longer work at Infosys."],[80,"I started a new job at TCS."]];
+const date=ts=>new Date(ts*1000).toISOString().slice(0,10);
+const ns=()=>encodeURIComponent($("ns").value.trim()||"demo");
+const dayTs=v=>v?Date.parse(v+"T12:00:00Z")/1000:null;
+
+async function api(path,opts={}){
+  const h={"Content-Type":"application/json"},k=sessionStorage.getItem("mk");if(k)h["X-API-Key"]=k;
+  const r=await fetch(path,{...opts,headers:h});
+  if(r.status===401){$("keybox").hidden=false;throw new Error("This server needs an API key. Enter it at the top right.")}
+  if(!r.ok){let m=r.statusText;try{const j=await r.json();m=typeof j.detail==="string"?j.detail:JSON.stringify(j.detail)}catch(_){}throw new Error(m)}
+  return r.json();
+}
+$("apikey").addEventListener("change",e=>{sessionStorage.setItem("mk",e.target.value);refresh()});
+
+function timeline(facts){
+  if(!facts.length){$("timeline").innerHTML='<p class="muted">No facts yet. Add a message such as "I live in Udaipur."</p>';return}
+  const rows=new Map();
+  for(const f of facts){const k=f.subject+"|"+f.predicate+"|"+(SINGLE.has(f.predicate)?"":f.object);if(!rows.has(k))rows.set(k,[]);rows.get(k).push(f)}
+  const t0=Math.min(...facts.map(f=>f.valid_from)), tm=Math.max(...facts.map(f=>Math.max(f.valid_from,f.valid_to||0)));
+  const t1=tm+Math.max(20*DAY,(tm-t0)*0.12), W=860, L=190, R=20, rh=32, top=24, H=top+rows.size*rh+26;
+  const x=t=>L+(t-t0)/(t1-t0||1)*(W-L-R);
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Timeline of facts and when each was true">`;
+  const m0=new Date(t0*1000);let d=Date.UTC(m0.getUTCFullYear(),m0.getUTCMonth()+1,1)/1000;
+  for(;d<t1;d=Date.UTC(new Date(d*1000).getUTCFullYear(),new Date(d*1000).getUTCMonth()+1,1)/1000){
+    s+=`<line x1="${x(d)}" x2="${x(d)}" y1="${top-8}" y2="${H-22}" stroke="var(--rule)"/><text class="m" x="${x(d)+3}" y="${H-8}">${new Date(d*1000).toISOString().slice(0,7)}</text>`}
+  let i=0;
+  for(const [k,fs] of rows){
+    const y=top+i*rh, f0=fs[0], subj=f0.subject==="user"?"You":f0.subject;
+    const lab=`${subj} ${VERB[f0.predicate]||f0.predicate}`+(SINGLE.has(f0.predicate)?"":` ${f0.object}`);
+    s+=`<text x="${L-8}" y="${y+16}" text-anchor="end">${esc(lab.length>28?lab.slice(0,27)+"…":lab)}</text>`;
+    for(const f of fs){
+      const a=x(f.valid_from), b=f.valid_to?x(f.valid_to):x(t1), w=Math.max(6,b-a);
+      const col=f.status==="active"?"var(--live)":f.status==="retracted"?"var(--gone)":"var(--old)";
+      const tip=`${f.object} · ${f.status} · ${date(f.valid_from)}${f.valid_to?" to "+date(f.valid_to):" onward"} · evidence ${f.evidence} · confidence ${f.confidence.toFixed(2)}`;
+      s+=`<g><title>${esc(tip)}</title><rect x="${a}" y="${y+4}" width="${w}" height="22" rx="3" fill="${col}" opacity="${f.status==="active"?1:.85}"/>`;
+      if(w>36)s+=`<text x="${a+6}" y="${y+19}" fill="#fff" style="fill:#fff;font-weight:600">${esc(f.object.length*6.5>w?f.object.slice(0,Math.floor(w/6.5)-1)+"…":f.object)}</text>`;
+      s+=`</g>`}
+    i++}
+  $("timeline").innerHTML=s+"</svg>";
+}
+function factTable(facts){
+  $("facts").innerHTML=facts.length?`<table><thead><tr><th>Fact</th><th>Status</th><th>True from</th><th>To</th><th>Evidence</th><th></th></tr></thead><tbody>`+
+   facts.slice().reverse().map(f=>`<tr><td>${esc((f.subject==="user"?"You":f.subject)+" · "+(VERB[f.predicate]||f.predicate)+" · "+f.object+(f.qualifier?" ("+f.qualifier+")":""))}</td><td>${esc(f.status)}</td><td>${date(f.valid_from)}</td><td>${f.valid_to?date(f.valid_to):"–"}</td><td>${f.evidence}</td><td><button class="ghost" data-del="${f.id}" aria-label="Forget this fact">Forget</button></td></tr>`).join("")+`</tbody></table>`:"";
+}
+function graph(g){
+  const n=g.nodes.filter(v=>v.id==="user"||g.edges.some(e=>e.source===v.id||e.target===v.id));
+  if(n.length<2){$("graph").innerHTML='<p class="muted">No relationships yet. Try "My sister Diya lives in Mumbai."</p>';return}
+  const W=700,H=400,cx=W/2,cy=H/2,pos={user:[cx,cy]},ang={};
+  const first=n.filter(v=>g.edges.some(e=>e.source==="user"&&e.target===v.id));
+  first.forEach((v,i)=>{const a=2*Math.PI*i/first.length-Math.PI/2;ang[v.id]=a;pos[v.id]=[cx+Math.cos(a)*170,cy+Math.sin(a)*100]});
+  for(const v of first){ // second level: sit just beyond their parent, fanned out
+    const kids=n.filter(k=>!pos[k.id]&&g.edges.some(e=>e.source===v.id&&e.target===k.id));
+    kids.forEach((k,j)=>{const a=ang[v.id]+(j-(kids.length-1)/2)*0.45;pos[k.id]=[cx+Math.cos(a)*300,cy+Math.sin(a)*178]})}
+  n.filter(v=>!pos[v.id]).forEach((v,i)=>{pos[v.id]=[40+i*90,H-30]});
+  const col={user:"var(--accent)",person:"var(--live)",place:"var(--gone)",org:"var(--old)"};
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Relationship graph">`;
+  for(const e of g.edges){const a=pos[e.source],b=pos[e.target];if(!a||!b)continue;
+    s+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="var(--rule)" stroke-width="2"/><text class="m" style="paint-order:stroke;stroke:var(--panel);stroke-width:4px" x="${(a[0]+b[0])/2}" y="${(a[1]+b[1])/2+4}" text-anchor="middle">${esc(e.label)}</text>`}
+  for(const v of n){const [x,y]=pos[v.id];const at=Object.entries(v.attributes||{}).map(([k,vals])=>(VERB[k]||k)+": "+vals.join(", ")).join(" · ");
+    s+=`<g><title>${esc(at)}</title><circle cx="${x}" cy="${y}" r="${v.id==="user"?22:16}" fill="${col[v.kind]||"var(--old)"}"/><text x="${x+(v.id==="user"?0:22)}" y="${v.id==="user"?y+40:y+4}" text-anchor="${v.id==="user"?"middle":"start"}">${esc(v.label)}</text></g>`}
+  $("graph").innerHTML=s+"</svg>";
+}
+async function refresh(){
+  try{
+    const [f,g]=await Promise.all([api(`/v1/${ns()}/facts?history=true`),api(`/v1/${ns()}/graph`)]);
+    timeline(f);factTable(f);graph(g);
+  }catch(e){$("adderr").textContent=e.message}
+}
+function items(list){return list.length?list.map(i=>`<div class="item"><span class="k ${i.kind}">${i.kind}</span>${esc(i.text)} <span class="muted">(${i.tokens} tok)</span></div>`).join(""):'<div class="muted">Nothing retrieved.</div>'}
+async function recall(strategy){
+  const body={query:$("q").value,strategy,budget_tokens:+$("budget").value};const a=dayTs($("asof").value);if(a)body.as_of=a;
+  return api(`/v1/${ns()}/recall`,{method:"POST",body:JSON.stringify(body)});
+}
+$("add").addEventListener("click",async()=>{
+  $("adderr").textContent="";const text=$("text").value.trim();if(!text)return;
+  try{const body={text};const t=dayTs($("when").value);if(t)body.ts=t;
+    const r=await api(`/v1/${ns()}/messages`,{method:"POST",body:JSON.stringify(body)});
+    $("log").innerHTML=r.changes.length?r.changes.filter(c=>c.fact).map(c=>`<div><span class="k ${c.action}">${c.action}</span>${esc((c.fact.subject==="user"?"You":c.fact.subject)+" "+(VERB[c.fact.predicate]||c.fact.predicate)+" "+c.fact.object)}</div>`).join(""):'<div class="muted">Stored as an episode. No durable fact found.</div>';
+    $("text").value="";refresh()}catch(e){$("adderr").textContent=e.message}});
+$("demo").addEventListener("click",async()=>{
+  try{await api(`/v1/${ns()}/messages/batch`,{method:"POST",body:JSON.stringify({messages:DEMO.map(([d,t])=>({text:t,ts:BASE+d*DAY}))})});
+    $("log").innerHTML='<div class="muted">Loaded 10 messages spanning 80 days.</div>';refresh()}catch(e){$("adderr").textContent=e.message}});
+$("cons").addEventListener("click",async()=>{
+  try{const r=await api(`/v1/${ns()}/consolidate`,{method:"POST",body:JSON.stringify({older_than_days:+$("days").value,delete_raw:$("delraw").checked})});
+    $("conslog").innerHTML=`<div>Merged ${r.merged_facts} duplicate facts, archived ${r.archived_episodes}, deleted ${r.deleted_episodes}, wrote ${r.summaries} summaries.</div>`;refresh()}catch(e){$("conslog").innerHTML=`<div class="err">${esc(e.message)}</div>`}});
+$("wipe").addEventListener("click",async()=>{
+  if(!confirm("Forget everything in this memory space? This cannot be undone."))return;
+  try{await api(`/v1/${ns()}`,{method:"DELETE"});$("log").innerHTML="";$("result").innerHTML="";refresh()}catch(e){$("adderr").textContent=e.message}});
+$("facts").addEventListener("click",async e=>{const b=e.target.closest("[data-del]");if(!b)return;
+  try{await api(`/v1/${ns()}/facts/${b.dataset.del}`,{method:"DELETE"});refresh()}catch(err){$("adderr").textContent=err.message}});
+$("rec").addEventListener("click",async()=>{
+  $("recerr").textContent="";try{const r=await recall($("strat").value);
+    $("result").innerHTML=`<p class="muted">${r.items.length} items, ${r.tokens} of ${r.budget_tokens} tokens, ${r.latency_ms.toFixed(2)} ms</p>${items(r.items)}<pre>${esc(r.prompt)}</pre>`}catch(e){$("recerr").textContent=e.message}});
+$("cmp").addEventListener("click",async()=>{
+  $("recerr").textContent="";try{const names=["recent","bm25","vector","facts","hybrid","hybrid_fresh"];
+    const rs=await Promise.all(names.map(recall));
+    $("result").innerHTML=`<div class="cols">`+rs.map((r,i)=>`<div class="col"><h3>${names[i]} <span class="muted">${r.tokens} tok</span></h3>${items(r.items)}</div>`).join("")+`</div>`}catch(e){$("recerr").textContent=e.message}});
+$("q").addEventListener("keydown",e=>{if(e.key==="Enter")$("rec").click()});
+$("ns").addEventListener("change",refresh);
+(async()=>{try{const c=await api("/api/config");$("strat").innerHTML=c.strategies.filter(s=>s!=="full").map(s=>`<option ${s==="hybrid_fresh"?"selected":""}>${s}</option>`).join("");refresh()}catch(e){$("adderr").textContent=e.message}})();
+</script>
+</body>
+</html>
