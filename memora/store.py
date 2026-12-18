@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS facts (
   status TEXT NOT NULL DEFAULT 'active', confidence REAL NOT NULL, evidence INTEGER NOT NULL DEFAULT 1,
   sources TEXT NOT NULL DEFAULT '[]', superseded_by INTEGER, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_fact_ns ON facts(ns, subject, predicate);
+CREATE TABLE IF NOT EXISTS embeddings (
+  kind TEXT NOT NULL, item_id INTEGER NOT NULL, model TEXT NOT NULL, ns TEXT NOT NULL,
+  text_hash TEXT NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL, PRIMARY KEY (kind, item_id, model));
+CREATE INDEX IF NOT EXISTS ix_emb_ns ON embeddings(ns, kind, model);
 """
 
 
@@ -40,6 +44,13 @@ class Store:
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Additive, idempotent migrations so databases written by earlier versions keep working."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(facts)")}
+        if "extractor" not in cols:
+            self.conn.execute("ALTER TABLE facts ADD COLUMN extractor TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def tx(self):
@@ -90,6 +101,7 @@ class Store:
         n = 0
         for i in ids:
             n += self.conn.execute("DELETE FROM episodes WHERE ns=? AND id=?", (ns, i)).rowcount
+            self.conn.execute("DELETE FROM embeddings WHERE ns=? AND kind='episode' AND item_id=?", (ns, i))
         return n
 
     # --- facts ---
@@ -98,13 +110,14 @@ class Store:
         return Fact(id=r["id"], ns=r["ns"], subject=r["subject"], predicate=r["predicate"], object=r["object"],
                     qualifier=r["qualifier"], valid_from=r["valid_from"], valid_to=r["valid_to"], status=r["status"],
                     confidence=r["confidence"], evidence=r["evidence"], sources=json.loads(r["sources"]),
-                    superseded_by=r["superseded_by"], created_at=r["created_at"])
+                    superseded_by=r["superseded_by"], created_at=r["created_at"], extractor=r["extractor"])
 
-    def add_fact(self, ns, subject, predicate, obj, qualifier, valid_from, valid_to, status, confidence, sources, created_at) -> int:
+    def add_fact(self, ns, subject, predicate, obj, qualifier, valid_from, valid_to, status, confidence, sources, created_at,
+                 extractor: str = "") -> int:
         cur = self.conn.execute(
-            "INSERT INTO facts(ns,subject,predicate,object,qualifier,valid_from,valid_to,status,confidence,evidence,sources,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (ns, subject, predicate, obj, qualifier, valid_from, valid_to, status, confidence, max(1, len(sources)), json.dumps(sources), created_at))
+            "INSERT INTO facts(ns,subject,predicate,object,qualifier,valid_from,valid_to,status,confidence,evidence,sources,created_at,extractor) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ns, subject, predicate, obj, qualifier, valid_from, valid_to, status, confidence, max(1, len(sources)), json.dumps(sources), created_at, extractor))
         return cur.lastrowid
 
     def facts(self, ns, subject=None, predicate=None, status=None) -> list[Fact]:
@@ -129,10 +142,37 @@ class Store:
         self.conn.execute(f"UPDATE facts SET {sets} WHERE id=?", [*cols.values(), fid])
 
     def delete_fact(self, ns, fid) -> bool:
+        self.conn.execute("DELETE FROM embeddings WHERE ns=? AND kind='fact' AND item_id=?", (ns, fid))
         return self.conn.execute("DELETE FROM facts WHERE ns=? AND id=?", (ns, fid)).rowcount > 0
+
+    def fact_signature(self, ns) -> tuple:
+        with self.lock:
+            return tuple(self.conn.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM facts WHERE ns=?", (ns,)).fetchone())
+
+    # --- embeddings (derived data: always safe to delete, recomputed on demand) ---
+    def get_embeddings(self, ns, kind, model) -> dict[int, tuple[str, int, bytes]]:
+        with self.lock:
+            rows = self.conn.execute("SELECT item_id, text_hash, dim, vec FROM embeddings WHERE ns=? AND kind=? AND model=?",
+                                     (ns, kind, model)).fetchall()
+        return {r["item_id"]: (r["text_hash"], r["dim"], r["vec"]) for r in rows}
+
+    def put_embeddings(self, ns, kind, model, rows) -> None:
+        """rows: [(item_id, text_hash, dim, blob)]"""
+        self.conn.executemany("INSERT OR REPLACE INTO embeddings(kind,item_id,model,ns,text_hash,dim,vec) VALUES (?,?,?,?,?,?,?)",
+                              [(kind, i, model, ns, h, d, b) for i, h, d, b in rows])
+
+    def prune_embeddings(self, ns, kind, keep: set) -> int:
+        """Drop vectors (any model) whose item no longer exists / is no longer indexed."""
+        with self.lock:
+            have = {r[0] for r in self.conn.execute("SELECT DISTINCT item_id FROM embeddings WHERE ns=? AND kind=?", (ns, kind))}
+        gone = have - set(keep)
+        for i in gone:
+            self.conn.execute("DELETE FROM embeddings WHERE ns=? AND kind=? AND item_id=?", (ns, kind, i))
+        return len(gone)
 
     def delete_namespace(self, ns) -> dict:
         with self.tx() as c:
             e = c.execute("DELETE FROM episodes WHERE ns=?", (ns,)).rowcount
             f = c.execute("DELETE FROM facts WHERE ns=?", (ns,)).rowcount
+            c.execute("DELETE FROM embeddings WHERE ns=?", (ns,))
         return {"episodes": e, "facts": f}

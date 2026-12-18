@@ -79,6 +79,7 @@ class Question:
     stale: list = field(default_factory=list)
     as_of: float | None = None
     hard: bool = False
+    evidence: list = field(default_factory=list)   # indices into Persona.turns of the statements that support `gold`
 
 
 @dataclass
@@ -172,15 +173,17 @@ def gen_persona(idx: int, seed: int = 0, n_turns: int = 150, paraphrase_rate: fl
 
     # ---------------- questions (ground truth from the event timeline)
     times: dict[tuple, list] = {}
-    for tr in turns:
+    turn_of: dict[tuple, int] = {}   # (subject, predicate, object) -> index of the turn that stated it
+    for ti, tr in enumerate(turns):
         if tr.event:
             for s, p, o, q in tr.event.facts:
                 times.setdefault((s, p), []).append((tr.ts, o))
+                turn_of[(s, p, o)] = ti
     end = turns[-1].ts
     qs: list[Question] = []
 
-    def add(cat, text, gold, stale=(), as_of=None, hard=False):
-        qs.append(Question(f"{ns}-q{len(qs):02d}", ns, cat, text, list(gold), list(stale), as_of, hard))
+    def add(cat, text, gold, stale=(), as_of=None, hard=False, ev=()):
+        qs.append(Question(f"{ns}-q{len(qs):02d}", ns, cat, text, list(gold), list(stale), as_of, hard, sorted(ev)))
 
     q_text = {
         "lives_in": (["Where do I live now?", "What city do I live in these days?"], ["Where should someone send me a postcard?", "Which town am I settled in at the moment?"]),
@@ -194,18 +197,21 @@ def gen_persona(idx: int, seed: int = 0, n_turns: int = 150, paraphrase_rate: fl
         seq = times[("user", pred)]
         hard = rng.random() < hard_query_rate
         vals = [v for _, v in seq]
-        add("current_changed" if len(seq) > 1 else "current_stable", rng.choice(q_text[pred][hard]), [vals[-1]], vals[:-1], hard=hard)
+        add("current_changed" if len(seq) > 1 else "current_stable", rng.choice(q_text[pred][hard]), [vals[-1]], vals[:-1], hard=hard,
+            ev=[turn_of[("user", pred, vals[-1])]])
         if len(seq) > 1:
             hard = rng.random() < hard_query_rate
             i = rng.randrange(len(seq) - 1)
             mid = (seq[i][0] + seq[i + 1][0]) / 2
-            add("historical", rng.choice(h_text[pred][hard]).format(m=_month(mid)), [vals[i]], as_of=mid, hard=hard)
+            add("historical", rng.choice(h_text[pred][hard]).format(m=_month(mid)), [vals[i]], as_of=mid, hard=hard,
+                ev=[turn_of[("user", pred, vals[i])]])
     sc = times[(sib_name, "lives_in")]
-    add("multihop", f"Which city does my {rel} live in?", [sib_name, sc[-1][1]], [v for _, v in sc[:-1]])
-    add("current_stable", "What is my name?", [user])
-    add("current_stable", f"What is my {species}'s name?", [pet])
-    add("current_stable", "What am I allergic to?", [allergen])
-    add("current_stable", "What foods do I like?", likes)
+    add("multihop", f"Which city does my {rel} live in?", [sib_name, sc[-1][1]], [v for _, v in sc[:-1]],
+        ev=[turn_of[("user", "sibling", sib_name)], turn_of[(sib_name, "lives_in", sc[-1][1])]])
+    add("current_stable", "What is my name?", [user], ev=[turn_of[("user", "name", user)]])
+    add("current_stable", f"What is my {species}'s name?", [pet], ev=[turn_of[("user", "has_pet", pet)]])
+    add("current_stable", "What am I allergic to?", [allergen], ev=[turn_of[("user", "allergic_to", allergen)]])
+    add("current_stable", "What foods do I like?", likes, ev=[turn_of[("user", "likes", f)] for f in likes])
     for text in rng.sample(UNANSWERABLE, 2):
         add("unanswerable", text, [])
     return Persona(ns, turns, qs)

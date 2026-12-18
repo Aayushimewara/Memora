@@ -45,7 +45,8 @@ LEXICON: dict[str, tuple[str, ...]] = {
 
 # Relation words: word -> (predicate, qualifier). Used for multi-hop questions ("my sister's city").
 RELATION_WORDS: dict[str, tuple[str, str]] = {
-    "sister": ("sibling", "sister"), "brother": ("sibling", "brother"), "sibling": ("sibling", ""),
+    "sister": ("sibling", "sister"), "sis": ("sibling", "sister"),
+    "brother": ("sibling", "brother"), "sibling": ("sibling", ""),
     "wife": ("spouse", "wife"), "husband": ("spouse", "husband"), "spouse": ("spouse", ""), "partner": ("spouse", "partner"),
     "friend": ("knows", "friend"), "boss": ("knows", "boss"), "coworker": ("knows", "coworker"),
     "colleague": ("knows", "colleague"), "roommate": ("knows", "roommate"), "neighbor": ("knows", "neighbor"),

@@ -59,6 +59,36 @@ def cmd_recall(a):
     print(r.as_prompt())
 
 
+def cmd_compare(a):
+    from .embed import embedder_from_env
+    from .answer import answerer_from_env
+    from .evals import compare, save
+    from .extract import extractor_from_env
+
+    env = {**os.environ, "MEMORA_EXTRACTOR": a.extractor, "MEMORA_EMBEDDER": a.embedder}
+    if a.min_cosine is not None:
+        env["MEMORA_MIN_COSINE"] = str(a.min_cosine)
+    improved = {"extractor": extractor_from_env(env), "embedder": embedder_from_env(env), "fact_vectors": a.fact_vectors}
+    if a.extractor != "rules":
+        print(f"note: LLM extraction makes one model call per user message (about {a.personas * 150} calls for {a.personas} personas)", file=sys.stderr)
+    factory = (lambda mem: answerer_from_env(mem, env)) if a.answer else None
+    res = compare(a.personas, a.seed, a.budget, improved, factory, a.answer_limit)
+    save(res, a.out)
+    print(f"wrote {a.out} and {a.out.rsplit('.', 1)[0]}.json")
+
+
+def cmd_ui(a):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    try:
+        import streamlit  # noqa: F401
+    except ImportError:
+        sys.exit('The dashboard needs Streamlit: pip install "memora[ui]"')
+    sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(Path(__file__).with_name("ui.py")), *a.streamlit_args]))
+
+
 def cmd_serve(a):
     import uvicorn
 
@@ -77,9 +107,23 @@ def main(argv=None):
     r.add_argument("ns"); r.add_argument("query"); r.add_argument("--db", default=os.environ.get("MEMORA_DB", "memora.db"))
     r.add_argument("--strategy", default="hybrid_fresh"); r.add_argument("--budget", type=int, default=300)
     r.set_defaults(fn=cmd_recall)
-    s = sub.add_parser("serve"); s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000)
+    c = sub.add_parser("compare", help="baseline (rules + hashing) vs improved configuration on the synthetic benchmark")
+    c.add_argument("--personas", type=int, default=10); c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--budget", type=int, default=200); c.add_argument("--out", default="docs/comparison_report.md")
+    c.add_argument("--extractor", default="rules", help="rules | llm | llm-only (uses MEMORA_LLM_*)")
+    c.add_argument("--embedder", default="hashing", help="hashing | st | st:<model>")
+    c.add_argument("--min-cosine", type=float, default=None); c.add_argument("--fact-vectors", action="store_true")
+    c.add_argument("--answer", action="store_true", help="also measure end-to-end answers (calls the configured LLM)")
+    c.add_argument("--answer-limit", type=int, default=None, help="questions per persona to ask (default all)")
+    c.set_defaults(fn=cmd_compare)
+    u = sub.add_parser("ui", help="open the Streamlit dashboard")
+    u.set_defaults(fn=cmd_ui)   # any extra flags are forwarded to streamlit, e.g. memora ui --server.port 8502
+    s = sub.add_parser("serve", help="run the REST API"); s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000)
     s.set_defaults(fn=cmd_serve)
-    a = p.parse_args(argv)
+    a, extra = p.parse_known_args(argv)
+    if extra and a.fn is not cmd_ui:
+        p.error(f"unrecognized arguments: {' '.join(extra)}")
+    a.streamlit_args = extra
     try:
         a.fn(a)
     except ValueError as e:

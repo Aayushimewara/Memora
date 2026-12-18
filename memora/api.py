@@ -3,23 +3,24 @@
 Environment:
   MEMORA_DB            SQLite path (default ./memora.db)
   MEMORA_API_KEY       if set, /v1 and /api/config require header X-API-Key
-  MEMORA_EXTRACTOR     'rules' (default) or 'llm'; 'llm' also needs MEMORA_ALLOW_REMOTE=1
+  MEMORA_EXTRACTOR     'rules' (default), 'llm' (LLM with rule fallback) or 'llm-only'.
+                       A non-local LLM endpoint also needs MEMORA_ALLOW_REMOTE=1.
+  MEMORA_LLM_*         provider, model, base URL, key: see memora.llm (MEMORA_LLM_PROVIDER=ollama is free and local)
 """
 from __future__ import annotations
 
 import os
 import secrets
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from .extract import LLMExtractor, RuleExtractor
+from .answer import Answerer, answerer_from_env
+from .embed import embedder_from_env
+from .extract import extractor_from_env
 from .memory import Memora
 from .retrieval import STRATEGIES
 
-STATIC = Path(__file__).parent / "static"
 
 
 class MessageIn(BaseModel):
@@ -41,18 +42,38 @@ class RecallIn(BaseModel):
     k: int = Field(20, ge=1, le=100)
 
 
+class AnswerIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    as_of: float | None = None
+    today: float | None = None
+    strategy: str = "hybrid_fresh"
+    budget_tokens: int = Field(400, ge=10, le=20000)
+
+
 class ConsolidateIn(BaseModel):
     older_than_days: float | None = Field(default=None, gt=0)
     delete_raw: bool = False
 
 
-def create_app(mem: Memora | None = None) -> FastAPI:
-    app = FastAPI(title="Memora", version="0.1.0")
+def memora_from_env() -> Memora:
+    """The Memora instance the service and the Streamlit dashboard both use, configured from MEMORA_* variables."""
+    return Memora(os.environ.get("MEMORA_DB", "memora.db"), extractor=extractor_from_env(), embedder=embedder_from_env(),
+                  fact_vectors=os.environ.get("MEMORA_FACT_VECTORS") == "1")
+
+
+def create_app(mem: Memora | None = None, answerer: Answerer | None = None) -> FastAPI:
+    app = FastAPI(title="Memora", version="0.2.0")
     if mem is None:
-        wants_llm = os.environ.get("MEMORA_EXTRACTOR") == "llm"
-        if wants_llm and os.environ.get("MEMORA_ALLOW_REMOTE") != "1":
-            raise RuntimeError("MEMORA_EXTRACTOR=llm requires MEMORA_ALLOW_REMOTE=1")
-        mem = Memora(os.environ.get("MEMORA_DB", "memora.db"), extractor=LLMExtractor() if wants_llm else RuleExtractor())
+        mem = memora_from_env()
+    state: dict = {"answerer": answerer}
+
+    def get_answerer() -> Answerer:
+        if state["answerer"] is None:       # built lazily: the service starts (and recall works) without any LLM configured
+            try:
+                state["answerer"] = answerer_from_env(mem)
+            except (RuntimeError, ValueError) as e:
+                raise HTTPException(503, f"answering is unavailable: {e}")
+        return state["answerer"]
 
     def auth(x_api_key: str | None = Header(default=None)):
         required = os.environ.get("MEMORA_API_KEY")
@@ -71,7 +92,9 @@ def create_app(mem: Memora | None = None) -> FastAPI:
 
     @app.get("/api/config", dependencies=[Depends(auth)])
     def config():
-        return {"strategies": list(STRATEGIES), "extractor": mem.extractor.name}
+        return {"strategies": list(STRATEGIES), "extractor": mem.extractor.name, "embedder": mem.embedder_name,
+                "fact_vectors": mem.fact_vectors, "min_cosine": mem.min_cosine,
+                "llm_provider": os.environ.get("MEMORA_LLM_PROVIDER", "openai"), "llm_model": os.environ.get("MEMORA_LLM_MODEL", "")}
 
     @app.post("/v1/{ns}/messages", dependencies=[Depends(auth)])
     def add_message(ns: str, m: MessageIn):
@@ -93,6 +116,14 @@ def create_app(mem: Memora | None = None) -> FastAPI:
     def recall(ns: str, r: RecallIn):
         res = guard(mem.recall, ns, r.query, r.strategy, r.budget_tokens, r.as_of, r.k)
         return {**res.model_dump(), "prompt": res.as_prompt()}
+
+    @app.post("/v1/{ns}/answer", dependencies=[Depends(auth)])
+    def answer(ns: str, a: AnswerIn):
+        res = guard(get_answerer().answer, ns, a.question, as_of=a.as_of, today=a.today,
+                    strategy=a.strategy, budget_tokens=a.budget_tokens)
+        if res.status == "error":
+            raise HTTPException(502, res.reason or "answer generation failed")
+        return res
 
     @app.get("/v1/{ns}/graph", dependencies=[Depends(auth)])
     def graph(ns: str, as_of: float | None = None):
@@ -122,10 +153,6 @@ def create_app(mem: Memora | None = None) -> FastAPI:
     @app.get("/v1/{ns}/export", dependencies=[Depends(auth)])
     def export(ns: str):
         return guard(mem.export, ns)
-
-    @app.get("/", include_in_schema=False)
-    def index():
-        return FileResponse(STATIC / "index.html")
 
     return app
 

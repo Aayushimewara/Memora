@@ -82,8 +82,7 @@ def test_llm_extractor_needs_explicit_remote_opt_in(monkeypatch):
         create_app()
 
 
-def test_dashboard_and_config(client):
-    assert "Memora" in client.get("/").text
+def test_config(client):
     assert "hybrid_fresh" in client.get("/api/config").json()["strategies"]
 
 

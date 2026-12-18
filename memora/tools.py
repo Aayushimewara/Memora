@@ -22,9 +22,30 @@ TOOLS = [
 ]
 
 
-def dispatch(mem: Memora, ns: str, name: str, args: dict) -> dict:
+# Optional: only offered when an Answerer (an LLM) is configured. Kept separate so TOOLS stays LLM-free.
+ANSWER_TOOL = {"type": "function", "function": {
+    "name": "answer_from_memory",
+    "description": "Answer a question about the user from long-term memory only. Returns the answer with the memories it "
+                   "relied on, or an explicit abstention when memory does not contain the answer. Use instead of guessing.",
+    "parameters": {"type": "object", "properties": {
+        "question": {"type": "string", "description": "The question to answer"},
+        "as_of": {"type": "number", "description": "Optional unix timestamp to answer 'as of' a past time"}},
+        "required": ["question"]}}}
+
+
+def get_tools(answering: bool = False) -> list[dict]:
+    return TOOLS + [ANSWER_TOOL] if answering else list(TOOLS)
+
+
+def dispatch(mem: Memora, ns: str, name: str, args: dict, answerer=None) -> dict:
     """Execute a tool call. Always returns JSON-serialisable data; bad arguments return an error, never raise."""
     try:
+        if name == "answer_from_memory":
+            if answerer is None:
+                return {"error": "answering is not configured"}
+            a = answerer.answer(ns, str(args["question"]), as_of=args.get("as_of"))
+            return {"status": a.status, "answer": a.answer, "confidence": a.confidence, "reason": a.reason,
+                    "sources": [i.text for i in a.sources]}
         if name == "recall_memory":
             r = mem.recall(ns, str(args["query"]), strategy="hybrid_fresh", budget_tokens=400, as_of=args.get("as_of"))
             return {"memories": [i.text for i in r.items], "tokens": r.tokens}

@@ -34,6 +34,7 @@ class Fact(BaseModel):
     sources: list[int] = Field(default_factory=list)  # episode ids (provenance)
     superseded_by: int | None = None
     created_at: float = 0.0
+    extractor: str = ""            # which extractor produced it (provenance); "" for databases created before v0.2
 
 
 class FactChange(BaseModel):
@@ -42,9 +43,21 @@ class FactChange(BaseModel):
     detail: str = ""
 
 
+class ExtractionInfo(BaseModel):
+    """How extraction went for one message. Lets callers see fallbacks and failures instead of guessing."""
+    extractor: str
+    fallback_used: bool = False
+    error: str | None = None       # why the primary extractor failed (class name + message), if it did
+    dropped: int = 0               # model outputs rejected by validation or the grounding check
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    latency_ms: float = 0.0
+
+
 class AddResult(BaseModel):
     episode_id: int
     changes: list[FactChange] = Field(default_factory=list)
+    extraction: ExtractionInfo | None = None   # None when extraction was skipped (extract=False, non-user role)
 
 
 class ContextItem(BaseModel):

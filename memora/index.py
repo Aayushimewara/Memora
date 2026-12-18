@@ -14,6 +14,8 @@ from .text import content_stems
 
 
 class Embedder(Protocol):
+    """Anything with ``embed``. Optional attributes: ``name`` (identifies the model in stored vectors),
+    ``min_cosine`` (similarity floor for vector hits) and ``persist`` (store vectors in SQLite)."""
     def embed(self, texts: list[str]) -> np.ndarray: ...
 
 
@@ -44,6 +46,8 @@ class BM25:
 
 class HashingEmbedder:
     name = "hashing-lexical"
+    min_cosine = 0.12      # the original MIN_COSINE; tuned for this embedder only
+    persist = False        # cheap to recompute, so its vectors are not stored in SQLite
 
     def __init__(self, dim: int = 2048):
         self.dim = dim

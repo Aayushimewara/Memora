@@ -5,7 +5,8 @@
   bm25    sparse lexical ranking over episodes
   vector  hashed-embedding cosine ranking over episodes
   facts   current semantic facts, with relation hops (my sister -> her city)
-  hybrid  reciprocal-rank fusion of facts + bm25 + vector (equal weights, nothing tuned)
+  hybrid  reciprocal-rank fusion of facts + bm25 + vector (equal weights, nothing tuned); with
+          Memora(fact_vectors=True) a fourth list ranks facts by embedding similarity
   hybrid_fresh  hybrid, but episodes that only support outdated facts are dropped (provenance-based staleness filter)
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ from .text import content_stems, count_tokens, stem, tokenize
 
 STRATEGIES = ("full", "recent", "bm25", "vector", "facts", "hybrid", "hybrid_fresh")
 RRF_K = 60
-MIN_COSINE = 0.12
+MIN_COSINE = 0.12     # historical default; the effective floor is Memora.min_cosine (per embedder)
 
 _LEX = {stem(w): p for p, ws in LEXICON.items() for w in ws}
 _FIRST = {"i", "my", "me", "mine", "i'm", "i've", "we", "our", "myself"}
@@ -133,9 +134,26 @@ def rank_vector(mem, ns, query, as_of, k):
     idx = mem.index(ns)
     if not idx.episodes:
         return []
-    sims = np.where(_allowed(idx, as_of), idx.vectors @ mem.embedder.embed([query])[0], 0.0)
-    order = [i for i in np.argsort(-sims)[:k] if sims[i] >= MIN_COSINE]
+    sims = np.where(_allowed(idx, as_of), idx.vectors @ mem.embed_query(query), 0.0)
+    order = [i for i in np.argsort(-sims)[:k] if sims[i] >= mem.min_cosine]
     return [(idx.episodes[i], sims[i]) for i in order]
+
+
+def rank_fact_vectors(mem, ns, query, as_of, k):
+    """Facts ranked by embedding similarity to the query. Only facts that are valid (as of ``as_of``, or currently;
+    or any, for 'used to'-style questions) take part, so superseded values are never returned for a 'now' question.
+    This is what lets a question that shares no keywords with the analyzer's lexicon still find the right fact."""
+    fi = mem.fact_index(ns)
+    if not fi.facts:
+        return []
+    history = analyze(query, mem._known_entities(ns)).historical and as_of is None
+    if as_of is not None:
+        ok = [f.valid_from <= as_of and (f.valid_to is None or as_of < f.valid_to) for f in fi.facts]
+    else:
+        ok = [history or f.status == "active" for f in fi.facts]
+    sims = np.where(np.array(ok, dtype=bool), fi.vectors @ mem.embed_query(query), 0.0)
+    order = [i for i in np.argsort(-sims)[:k] if sims[i] >= mem.min_cosine]
+    return [(fi.facts[i], sims[i]) for i in order]
 
 
 # ---------------------------------------------------------------- packing
@@ -152,9 +170,14 @@ def pack(items: list[ContextItem], budget: int, skip_episodes=frozenset()) -> li
 
 def _hybrid(mem, ns, query, as_of, k, budget, fresh: bool) -> list[ContextItem]:
     fl = rank_facts(mem, ns, query, as_of)
+    fact_by_id = {f.id: f for f, _ in fl}
     lists = [[("fact", f.id, _fact_item(f, s)) for f, s in fl],
              [("ep", e.id, _episode_item(e, s)) for e, s in rank_bm25(mem, ns, query, as_of, k)],
              [("ep", e.id, _episode_item(e, s)) for e, s in rank_vector(mem, ns, query, as_of, k)]]
+    if mem.fact_vectors:
+        fv = rank_fact_vectors(mem, ns, query, as_of, min(k, 8))
+        fact_by_id.update({f.id: f for f, _ in fv})
+        lists.append([("fact", f.id, _fact_item(f, s)) for f, s in fv])
     fused: dict = {}
     for lst in lists:
         for rank, (kind, i, item) in enumerate(lst, 1):
@@ -176,7 +199,7 @@ def _hybrid(mem, ns, query, as_of, k, budget, fresh: bool) -> list[ContextItem]:
             chosen.append(it)
             used += it.tokens
             if it.kind == "fact":
-                covered.update(next(f for f, _ in fl if f.id == it.id).sources)
+                covered.update(fact_by_id[it.id].sources)
     return chosen
 
 

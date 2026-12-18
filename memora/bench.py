@@ -27,8 +27,8 @@ def has(text: str, needle: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", text, re.I) is not None
 
 
-def build(personas: list[Persona], extractor=None) -> Memora:
-    mem = Memora(extractor=extractor)
+def build(personas: list[Persona], extractor=None, embedder=None, **mem_kw) -> Memora:
+    mem = Memora(extractor=extractor, embedder=embedder, **mem_kw)
     for p in personas:
         for t in p.turns:
             t.episode_id = mem.add(p.ns, t.text, role=t.role, ts=t.ts).episode_id
