@@ -1,119 +1,277 @@
 # Memora
 
-Long-term memory for AI agents. It stores what a user says as three kinds of memory, keeps facts correct as they **change over time**, and retrieves the right context within a token budget.
+Memora helps AI applications remember useful details between conversations. It keeps original messages, extracts facts, tracks when those facts change, and finds relevant memories later.
 
-![dashboard](docs/dashboard.png)
+It stores:
 
-| Memory | What it holds | Example |
+| Type | Meaning | Example |
 |---|---|---|
-| **Episodic** | raw messages, timestamped | `[2025-01-21] user: I just moved to Udaipur and love it.` |
-| **Semantic** | facts with a validity period, confidence and provenance | `user lives_in Udaipur, true from 2025-01-21` (Jaipur ended that day) |
-| **Relational** | entities linked by facts, walked for multi-hop questions | `user -sister-> Diya -lives_in-> Pune` |
+| **Messages** | What the user said, with a timestamp | “I just moved to Udaipur.” |
+| **Facts** | Details extracted from messages, including their history | Lives in Udaipur now; previously lived in Jaipur. |
+| **Relationships** | Links between people and things | Diya is the user's sister and lives in Pune. |
 
-## What is and isn't validated
-
-- **The engine is tested:** 116 automated tests cover extraction, temporal updates (including out-of-order arrival), retrieval, consolidation, deletion cascades, the API's validation and auth, and the benchmark itself.
-- **The benchmark uses synthetic conversations** written by a generator that also defines the ground truth. Facts are extracted by **rules** (not an LLM), and the "dense" retriever is a **lexical hashing embedder**, not a semantic model. Metrics are retrieval-level: is the right information in the context? No LLM answers the questions. So the results test the *memory design*; they do not predict behaviour with real users, a real embedding model or an LLM extractor.
-- **The `LLMExtractor` is unit-tested with a fake model only.** I had no API access here, so it has never run against a live model.
-- **Token counts are estimates** (~1.3 per word); latency is measured on one CPU with in-memory SQLite.
-
-## Quick start
+## Quick Start
 
 ```bash
 pip install -e ".[dev]"
+memora ui       # Dashboard: http://localhost:8501
+memora serve    # API: http://127.0.0.1:8000/docs
+memora demo     # Offline walkthrough
+memora bench    # Generate the retrieval benchmark
+memora compare  # Compare baseline and improved configurations
 pytest -q
-memora demo            # scripted offline walkthrough
-memora serve           # dashboard + API at http://127.0.0.1:8000
-memora bench           # regenerate docs/benchmark_report.md (about 25 s)
 ```
 
+The development extra includes the dashboard. Add `,embeddings` to the install command to enable Sentence Transformers. In the dashboard, click **Load example data** to try the timeline and relationship graph.
+
+## Recall, Facts, and Ask
+
+**Recall** is the search screen. Choose a strategy to see the memories it finds. **Facts** is one strategy: it searches details Memora extracted, rather than only matching words in old messages. The default Recall strategy is `hybrid_fresh`, which combines facts and message search while filtering some outdated messages.
+
+**Ask** tries to give a direct answer. Simple questions may be answered locally from saved facts; more open-ended questions need an LLM. If there is not enough supporting information, Memora should say it cannot answer rather than guess.
+
+Example: after “My sister Maya lives in Dallas” and “Maya moved to Denver,” Facts can follow the sister relationship and return Denver as her current city. A message-search strategy may return both statements.
+
+| Strategy | What it searches |
+|---|---|
+| `full` | All available messages |
+| `recent` | Newest messages first |
+| `bm25` | Messages sharing important words with the question |
+| `vector` | Messages with similar vectors; the default hashing vectors are lightweight, not a language model |
+| `facts` | Extracted details such as current locations, jobs, and relationships |
+| `hybrid` | Facts, keyword search, and vector search |
+| `hybrid_fresh` | Hybrid search with messages supported only by outdated facts filtered out |
+
+## Docker
+
 ```bash
-docker build -t memora . && docker run -p 8000:8000 -v memora-data:/data memora
+docker build -t memora .
+docker run -p 8000:8000 -v memora-data:/data memora
 ```
+
+## Using Memora
 
 ### Python
 
 ```python
 from memora import Memora
 
-mem = Memora("memory.db")                         # use ":memory:" for tests
-mem.add("aayushi", "I live in Jaipur.", ts=1735776000)
-r = mem.add("aayushi", "I just moved to Udaipur.", ts=1737417600)
-print([(c.action, c.fact.object) for c in r.changes])   # [('created', 'Udaipur'), ('superseded', 'Jaipur')]
+mem = Memora("memory.db")  # Use ":memory:" for tests
 
-ctx = mem.recall("aayushi", "Where do I live now?", strategy="hybrid_fresh", budget_tokens=200)
-print(ctx.as_prompt())                            # fenced, ready to paste into a prompt
-mem.facts("aayushi", as_of=1736000000)              # what was true then: Jaipur
+mem.add("aayushi", "I live in Jaipur.", ts=1735776000)
+
+result = mem.add(
+    "aayushi",
+    "I just moved to Udaipur.",
+    ts=1737417600
+)
+
+print([(c.action, c.fact.object) for c in result.changes])
+# [('created', 'Udaipur'), ('superseded', 'Jaipur')]
+
+context = mem.recall(
+    "aayushi",
+    "Where do I live now?",
+    strategy="hybrid_fresh",
+    budget_tokens=200
+)
+
+print(context.as_prompt())
+
+# Retrieve facts that were true at an earlier date
+mem.facts("aayushi", as_of=1736000000)
 ```
 
-### HTTP
+Memora preserves previous values as historical facts instead of simply overwriting them. The `as_of` parameter allows retrieval based on a specific date.
+
+### HTTP API
+
+Add a message:
 
 ```bash
-curl -X POST localhost:8000/v1/aayushi/messages -H 'content-type: application/json' \
-     -d '{"text": "I just moved to Udaipur."}'
-curl -X POST localhost:8000/v1/aayushi/recall -H 'content-type: application/json' \
-     -d '{"query": "Where do I live now?", "budget_tokens": 200}'
+curl -X POST localhost:8000/v1/aayushi/messages \
+  -H 'content-type: application/json' \
+  -d '{"text": "I just moved to Udaipur."}'
 ```
 
-Other endpoints: `GET /v1/{ns}/facts?history=true&as_of=`, `/episodes`, `/graph`, `POST /v1/{ns}/consolidate`, `DELETE /v1/{ns}/facts/{id}`, `DELETE /v1/{ns}/episodes/{id}`, `DELETE /v1/{ns}`, `GET /v1/{ns}/export`. Interactive docs at `/docs`.
+Retrieve relevant memories:
 
-### For agents
+```bash
+curl -X POST localhost:8000/v1/aayushi/recall \
+  -H 'content-type: application/json' \
+  -d '{"query": "Where do I live now?", "budget_tokens": 200}'
+```
 
-`memora.tools` exposes `recall_memory`, `remember` and `forget_fact` as function-calling tools plus a `dispatch()` that never raises on bad arguments. `memora.agent.MemoryAgent` is a minimal recall → prompt → model → store loop. Both are designed to plug into a planner such as AgentOS.
+For grounded question answering:
 
-## How it works
+`POST /v1/{ns}/answer`
 
-**Temporal updates.** Each fact has `valid_from` / `valid_to` and a status. A new value for a single-valued predicate (`lives_in`, `works_at`, ...) closes the old fact. Restating a value reinforces it (evidence count and confidence rise) instead of duplicating it. "I no longer work at X" retracts. "I hate X" closes "I like X". A statement that arrives late is stored as history that ends when the next value began. `facts(as_of=...)` answers "what was true on date D".
+Request:
 
-**Retrieval strategies** (one interface, all token-budgeted): `full`, `recent`, `bm25`, `vector`, `facts`, `hybrid` (reciprocal-rank fusion of facts, bm25 and vector, equal weights, nothing tuned) and `hybrid_fresh` (hybrid that drops episodes whose only evidence is for outdated facts). A small query analyzer resolves "my sister's city" by walking the fact graph, and abstains when a relation can't be resolved.
+```json
+{"question": "Where do I live now?"}
+```
 
-**Consolidation.** Merges duplicate facts, and compacts old messages into per-month summaries that keep the facts and their dates. `delete_raw` removes the original text. Compaction loses anything the extractor didn't capture; see the report.
+The endpoint returns an answer with the memories it cites, or an explicit abstention. It requires an LLM configuration and returns HTTP 503 if one is unavailable. Memory retrieval continues to work without an LLM.
 
-## Benchmark results (synthetic; see caveats above)
+**Other API endpoints:**
 
-40 personas, 12,000 episodes, 403 questions, 200-token budget. Full report with confidence intervals: [docs/benchmark_report.md](docs/benchmark_report.md).
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/v1/{ns}/facts?history=true&as_of=` | Retrieve facts and history |
+| GET | `/v1/{ns}/episodes` | Retrieve stored episodes |
+| GET | `/v1/{ns}/graph` | Retrieve entity relationships |
+| POST | `/v1/{ns}/consolidate` | Consolidate memories |
+| DELETE | `/v1/{ns}/facts/{id}` | Delete a fact |
+| DELETE | `/v1/{ns}/episodes/{id}` | Delete an episode |
+| DELETE | `/v1/{ns}` | Delete all namespace data |
+| GET | `/v1/{ns}/export` | Export stored information |
 
-| Strategy | Recall | Stale exposure | Tokens |
-|---|---|---|---|
-| full context | 100% | 100% | 2552 |
-| recent window | 9% | 2% | 199 |
-| bm25 | 36% | 48% | 51 |
-| facts | 63% | 25% | 8 |
-| hybrid | 69% | 59% | 64 |
-| hybrid_fresh | 69% | 41% | 63 |
+Interactive API documentation is available at `/docs`.
 
-What the data supports, and what it doesn't:
+### AI Agent Integration
 
-- **Retrieval over raw episodes serves outdated answers.** BM25 and vector search find "I live in Jaipur" for "where do I live now?" because the update ("I just moved to Udaipur") shares no words with the question.
-- **Fact retrieval is only as good as extraction.** With perfect extraction it hit 95% recall and 0% stale failures. At 40% extraction recall, 26% of changed-fact questions got a stale answer, because a missed update leaves the old value in the store. The hybrid beat facts-only by +13 points (paired CI [+9.6, +17.3]) in that regime.
-- **Hybrid retrieval increases stale exposure** compared with BM25 (+11.5 points, CI excludes 0), since it returns more episodes next to the right fact. The provenance filter (`hybrid_fresh`) removed 18 points of that (CI [-28, -8]) without changing recall.
-- **Token cost is about 2.5% of full context** for `hybrid_fresh`, at 69% vs 100% recall.
-- **Not resolved:** whether facts reduce stale *failures* versus BM25 (paired CI [-29.5, 0.0], borderline at n = 403). The dense-vs-sparse question can't be answered with a lexical embedder.
+The `memora.tools` module provides function-calling tools:
 
-## Security and privacy
+- `recall_memory` – Retrieve relevant memories.
+- `remember` – Store new information.
+- `forget_fact` – Remove a stored fact.
+- `answer_from_memory` – Return a cited answer or explicit abstention.
 
-- **Namespaces** isolate users (validated `[A-Za-z0-9_.:-]{1,64}`); indexes and queries are namespace-scoped, with tests for cross-leakage.
-- **Prompt injection via memory:** retrieved text is fenced in `<memory_context>` with an explicit "data, not instructions" header, and `<`/`>` are neutralised so a stored message can't close the fence. This reduces the risk; it does not eliminate it for a model that follows injected text anyway.
-- **Only `user` messages create facts** (assistant output and tool text do not), so the model can't write its own beliefs into memory.
-- **Right to be forgotten:** deleting an episode deletes the facts derived only from it and restores the value it had replaced. `DELETE /v1/{ns}` removes everything for a user. `export` returns everything stored.
-- `MEMORA_API_KEY` requires an `X-API-Key` header (constant-time comparison). The LLM extractor needs `MEMORA_EXTRACTOR=llm` **and** `MEMORA_ALLOW_REMOTE=1`; credentials come from environment variables only. Dashboard output is HTML-escaped.
-- Memory contains personal data. Put the API behind TLS and your own authentication, encrypt the database volume, and set a retention policy (`consolidate(delete_raw=True)`).
+Additional functionality:
 
-## Known limitations
+- `dispatch()` handles tool calls without raising exceptions for invalid arguments.
+- `get_tools(answering=True)` includes `answer_from_memory`.
+- `memora.agent.MemoryAgent` provides a basic recall → prompt → model → store workflow.
 
-- The rule extractor understands a fixed set of English phrasings; it never invents facts (precision was 100% in the benchmark) but misses paraphrases. A third-person update ("Ivy moved to Austin") is only extracted if Ivy is already a known entity.
-- Predicates are a fixed vocabulary (12). Adding one is a single entry in `schema.py`.
-- Single-process SQLite; queries rebuild a per-namespace index when episodes change. Fine for thousands of episodes per user, not millions.
-- Reinforcement does not move a fact's start date; a retroactive correction of *when* something started isn't modelled.
-- Contradictory claims within one message, and claims about other people's private data, are not specially handled.
+These components are designed to integrate with planners such as AgentOS.
+
+## Configuration
+
+Memora works offline by default using rule-based extraction and lexical hashing. No external model or API key is required for the default setup.
+
+All configuration is handled through environment variables.
+
+| Variable | Default / values | Description |
+|---|---|---|
+| `MEMORA_DB` | `memora.db` | SQLite database path |
+| `MEMORA_EXTRACTOR` | `rules`, `llm`, `llm-only` | Rules are the default. `llm` falls back to rules on errors; `llm-only` does not. |
+| `MEMORA_EMBEDDER` | `hashing`, `st`, `st:<model>` | Hashing is the default. `st` uses Sentence Transformers and downloads `all-MiniLM-L6-v2` on first use. |
+| `MEMORA_MIN_COSINE` | `0.12` hashing, `0.25` sentence models | Minimum vector similarity; sentence-model threshold is not tuned. |
+| `MEMORA_FACT_VECTORS` | unset or `1` | Rank facts by vector similarity in hybrid strategies when set to `1`. |
+| `MEMORA_LLM_PROVIDER` | `openai`, `ollama`, `anthropic` | Defaults to `openai`; supports compatible services such as vLLM, LM Studio, and Groq. Ollama runs locally. |
+| `MEMORA_LLM_MODEL` | Provider default | Model name |
+| `MEMORA_LLM_BASE_URL` | Optional | Custom model endpoint |
+| `MEMORA_LLM_API_KEY` | Optional | API key (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are also read) |
+| `MEMORA_LLM_TIMEOUT`, `MEMORA_LLM_MAX_RETRIES` | Configurable | Request timeout and retry count |
+| `MEMORA_ALLOW_REMOTE` | unset or `1` | Must be `1` before sending memories to a non-local LLM. |
+| `MEMORA_API_KEY` | Unset or secret | When set, API requests require an `X-API-Key` header. |
+
+### Local LLM Setup
+
+```bash
+ollama pull llama3.2:3b
+MEMORA_LLM_PROVIDER=ollama MEMORA_EXTRACTOR=llm memora ui
+```
+
+This uses Ollama locally, without an external API key. The example model is small; its extraction quality has not been measured.
+
+## How It Works
+
+Facts keep their start and end dates. When a current detail changes—such as moving from Jaipur to Udaipur—the previous value becomes history instead of being erased. Repeated details reinforce existing facts; corrections and retractions can also be recorded. `facts(as_of=...)` looks up what was true on a past date.
+
+The default rule extractor works offline. Optional LLM extraction returns structured facts that are validated individually; invalid items do not discard valid ones. It supports assertions, retractions, and corrections, and falls back to rules when configured to do so. Extracted objects must appear in the original message.
+
+The default hashing embedder is cheap and local, but it is not a semantic language model. Optional Sentence Transformers models provide vector embeddings. Vectors are cached in SQLite per item, model, and text; namespaces do not share them.
+
+Consolidation merges duplicate facts and can compact old messages into monthly summaries. Summaries retain extracted facts and dates, but details the extractor missed may be lost. `delete_raw` removes the original messages after compaction.
+
+## Benchmark Results
+
+The benchmark uses synthetic conversations generated from 40 personas.
+
+| Detail | Value |
+|---|---:|
+| Personas | 40 |
+| Episodes | 12,000 |
+| Questions | 403 |
+| Token budget | 200 |
+
+Full results and confidence intervals are available in [`docs/benchmark_report.md`](docs/benchmark_report.md).
+
+### Retrieval Performance
+
+| Strategy | Recall | Stale Exposure | Tokens |
+|---|---:|---:|---:|
+| Full context | 100% | 100% | 2552 |
+| Recent window | 9% | 2% | 199 |
+| BM25 | 36% | 48% | 51 |
+| Facts | 63% | 25% | 8 |
+| Hybrid | 69% | 59% | 64 |
+| Hybrid Fresh | 69% | 41% | 63 |
+
+### Key Findings
+
+- Message search can return outdated details when an update uses different wording. Facts can help, but only when extraction catches the update.
+- With perfect extraction, facts reached 95% recall and 0% stale failures. At 40% extraction recall, 26% of changed-fact questions received stale answers.
+- In the 40% extraction scenario, hybrid improved recall over facts by 13 points (paired CI: [+9.6, +17.3]); `hybrid_fresh` reduced stale exposure by 18 points without changing recall (CI: [-28, -8]).
+- `hybrid_fresh` used about 2.5% of the full-context tokens while reaching 69% recall.
+- Whether facts reduce stale failures compared with BM25 remains uncertain (CI: [-29.5, 0.0]). The benchmark also cannot assess semantic vectors because it uses lexical hashing.
+
+## Baseline vs. Improved Evaluation
+
+`memora compare` runs both configurations on the same synthetic data and writes Markdown and JSON reports to `docs/comparison_report.*`. It measures retrieval, answer accuracy, stale answers, hallucinations, abstention, token use, and latency. It only calls an LLM when `--answer` is supplied.
+
+```bash
+memora compare --personas 40
+memora compare --embedder st --fact-vectors --personas 40
+MEMORA_LLM_PROVIDER=ollama memora compare --extractor llm --embedder st --fact-vectors --answer --personas 5
+```
+
+LLM extraction makes about 150 model calls per persona; start small when enabling it.
+
+### Measured Baseline
+
+Results from the baseline configuration (40 personas, 403 questions, 200-token budget):
+
+| Strategy | Recall@1 | Recall@5 | MRR | Budget Recall | Stale Exposure |
+|---|---:|---:|---:|---:|---:|
+| BM25 | 29% | 35% | 0.36 | 36% | 48% |
+| Vector (hashing) | 36% | 39% | 0.41 | 41% | 46% |
+| Hybrid | 41% | 60% | 0.59 | 69% | 59% |
+| Hybrid Fresh | 41% | 59% | 0.57 | 69% | 41% |
+
+Rule extraction achieved 99% recall on supported patterns, 0% on the 30% of statements that were paraphrased, and 100% precision.
+
+**Improved results have not been measured against live models.** The benchmark is synthetic and uses a small set of templates, so results may not predict performance on real conversations. Reports mark unevaluated configurations as “not run.”
+
+## Security and Privacy
+
+Memories are personal data. Each namespace is validated and isolated; only user messages create facts. Deleting a source message removes facts derived only from it, and the API supports full namespace deletion and export. Set `MEMORA_API_KEY` to require an API key.
+
+Retrieved text is treated as data, not instructions, and is escaped before it is sent to an LLM. This reduces prompt-injection risk but cannot eliminate it. Sending memories to a non-local model requires `MEMORA_ALLOW_REMOTE=1`; credentials come from environment variables.
+
+For production, use TLS and your own authentication, encrypt the database, and set a retention policy. `consolidate(delete_raw=True)` removes original messages after compaction.
+
+## Limitations
+
+- Live LLM extraction quality and fact-vector ranking have not been evaluated. The sentence-model similarity threshold is also untuned.
+- Rule extraction supports fixed English patterns and can miss paraphrases or third-person updates for unknown people. The grounding check can reject equivalents such as “NYC” for “New York.”
+- Corrections to multi-valued facts depend on the extractor emitting the right retraction. Unknown historical start dates and retroactive changes to start dates are not fully supported.
+- The system has 12 predefined predicates. SQLite is single-process and intended for thousands, not millions, of episodes per user.
+- Benchmark answer correctness uses string matching, not a judge model. Synthetic results may not reflect real conversations.
+- Contradictory claims in one message and claims about other people's private data are not specially handled.
 
 ## Roadmap
 
-1. Run the benchmark with an LLM extractor and a real embedding model; report extraction cost and latency.
-2. Add an LLM reader and score end-to-end answer accuracy, including how models handle conflicting memories.
-3. Evaluate on human-written long-conversation data instead of synthetic personas.
-4. Tune fusion weights on a held-out split; add decay for low-confidence, unreinforced facts.
+1. Run the improved configuration with a real LLM extractor, embedding model, and answerer, then publish the measured results.
+2. Tune `MEMORA_MIN_COSINE` for different embedding models using held-out data.
+3. Evaluate the system on human-written long conversations instead of only synthetic personas.
+4. Tune retrieval fusion weights on a held-out dataset.
+5. Explore decay mechanisms for low-confidence facts that have not been reinforced.
 
-## Layout
+## Project Structure
 
-`memory.py` engine and temporal logic · `extract.py` rule and LLM extractors · `retrieval.py` strategies and query analysis · `store.py` SQLite · `index.py` BM25 and hashing embedder · `consolidate` lives in `memory.py` · `bench_data.py` / `bench.py` / `report.py` benchmark · `api.py` + `static/index.html` service and dashboard · `tools.py` / `agent.py` agent integration.
+Core logic: `memory.py`, `store.py`, `schema.py`. Extraction and retrieval: `extract.py`, `retrieval.py`, `index.py`, `embed.py`. Answering and integrations: `answer.py`, `llm.py`, `api.py`, `ui.py`, `tools.py`, `agent.py`. Benchmarking: `bench_data.py`, `bench.py`, `report.py`, `evals.py`.
+
+---
